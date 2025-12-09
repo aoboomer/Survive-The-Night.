@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>survive the night.</title>
+<style>
+    html,body{height:100%;margin:0;background:#111;display:flex;align-items:center;justify-content:center}
+    /* main layout: canvas + UI side-by-side so UI never overlays the game screen */
+    #main{display:flex;gap:18px;align-items:flex-start}
+    canvas{background:#222;display:block}
+    #ui{color:#fff;font-family:sans-serif;min-width:260px}
+    /* shop styles */
+    #shop{margin-top:8px;padding:8px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);width:260px}
+    #shop h3{margin:0 0 6px 0;font-size:14px}
+    .shop-item{display:flex;align-items:center;justify-content:space-between;margin:6px 0}
+    .shop-item button{background:#2b7cff;color:#fff;border:0;padding:6px 8px;cursor:pointer;border-radius:4px}
+    .shop-item button[disabled]{opacity:0.35;cursor:not-allowed}
+    .shop-item .status{font-size:12px;color:#ddd;margin-left:8px}
+</style>
+</head>
+<body>
+<div id="main">
+    <canvas id="c" width="800" height="600"></canvas>
+    <div id="ui">
+        Score: <span id="score">0</span><br>
+        Phase: <span id="phase">Day</span><br>
+        Nights: <span id="nights">0</span><br>
+        Time (s this minute): <span id="time">0</span><br>
+        Wood: <span id="wood">0</span><br>
+        Gold: <span id="gold">0</span><br>
+        Move: WASD / Arrows. Click or Space to slash. Arrow(E). Axe(R).<br>
+        <div id="shop">
+            <h3>Shop</h3>
+            <div class="shop-item">
+                <div>
+                    <strong>Axe</strong><br><span class="status">Cuts trees. Price: 10G</span>
+                </div>
+                <div>
+                    <button id="buyAxe">Buy 10G</button>
+                    <span id="axeOwned" class="status" style="display:none;margin-left:8px">Owned</span>
+                </div>
+            </div>
+        <div class="shop-item">
+            <div>
+                <strong>Wall</strong><br><span class="status">Placeable barricade. Price: 10W</span>
+            </div>
+            <div>
+                <button id="buyWall">Buy 10W</button>
+                <span id="wallOwned" class="status" style="margin-left:8px">0</span>
+            </div>
+        </div>
+        <script>
+        (function(){
+            const WOOD_COST = 10;
+            window.walls = window.walls || [];
+            let wallInventory = 0; // walls bought but not placed
+            const buyBtn = document.getElementById('buyWall');
+            const wallOwnedEl = document.getElementById('wallOwned');
+            const woodEl = document.getElementById('wood');
+
+            function getWood(){
+                return Math.max(0, parseInt(woodEl.textContent || '0', 10));
+            }
+            function setWood(v){
+                woodEl.textContent = String(Math.max(0, Math.floor(v)));
+            }
+            function updateWallUI(){
+                buyBtn.disabled = (getWood() < WOOD_COST);
+                // show placed walls and inventory (placed + ready-to-place)
+                wallOwnedEl.textContent = String(window.walls.length + wallInventory);
+            }
+
+            buyBtn.addEventListener('click', () => {
+                if (getWood() < WOOD_COST) return;
+                setWood(getWood() - WOOD_COST);
+                wallInventory += 1; // add to inventory; place by clicking on canvas
+                updateWallUI();
+                if (typeof updateShopUI === 'function') updateShopUI();
+            });
+
+            const updInt = setInterval(updateWallUI, 200);
+            updateWallUI();
+
+            window.addEventListener('unload', () => clearInterval(updInt));
+        })();
+        </script>
+            <div class="shop-item">
+                <div>
+                <strong>Sentry</strong><br><span class="status">Shoots arrows at enemies. Price: 40G</span>
+                </div>
+                <div>
+                    <button id="buySentry">Buy 40G</button>
+                    <span id="sentryOwned" class="status" style="margin-left:8px">0</span>
+                </div>
+            </div>
+                <div id="upgrades" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.04)">
+                    <h3 style="margin:0 0 6px 0;font-size:14px">Upgrades</h3>
+                    <div class="shop-item">
+                        <div>
+                            <strong>Speed</strong><br><span class="status">Increase movement speed. Cost: <span id="speedCost">0</span>G</span>
+                        </div>
+                        <div>
+                            <button id="buySpeed">Buy</button>
+                            <span id="speedLevel" class="status" style="margin-left:8px">Lv 0</span>
+                        </div>
+                    </div>
+                    <div class="shop-item">
+                        <div>
+                            <strong>Damage</strong><br><span class="status">Increase weapon damage. Cost: <span id="damageCost">0</span>G</span>
+                        </div>
+                        <div>
+                            <button id="buyDamage">Buy</button>
+                            <span id="damageLevel" class="status" style="margin-left:8px">Lv 0</span>
+                        </div>
+                    </div>
+                </div>
+        </div>
+    </div>
+</div>
+
+<script>
+(() => {
+    // DOM elements
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    // wall sprite (place the attached image as `wall.png` next to this HTML)
+    const wallImg = new Image();
+    wallImg.src = 'wall.png';
+    let wallPattern = null;
+    // sword sprite (place the attached sword image as `sword.png` next to this HTML)
+    const swordImg = new Image();
+    swordImg.src = 'sword.png';
+    let _swordImgWarned = false;
+    const scoreEl = document.getElementById('score');
+    const phaseEl = document.getElementById('phase');
+    const nightsEl = document.getElementById('nights');
+    const timeEl = document.getElementById('time');
+    const woodEl = document.getElementById('wood');
+    const goldEl = document.getElementById('gold');
+
+    // shop elements
+    const buyAxeBtn = document.getElementById('buyAxe');
+    const axeOwnedEl = document.getElementById('axeOwned');
+    const buySentryBtn = document.getElementById('buySentry');
+    const sentryOwnedEl = document.getElementById('sentryOwned');
+    // upgrade DOM refs
+    const buySpeedBtn = document.getElementById('buySpeed');
+    const speedLevelEl = document.getElementById('speedLevel');
+    const speedCostEl = document.getElementById('speedCost');
+    const buyDamageBtn = document.getElementById('buyDamage');
+    const damageLevelEl = document.getElementById('damageLevel');
+    const damageCostEl = document.getElementById('damageCost');
+
+    // viewport size
+    const W = canvas.width, H = canvas.height;
+
+    // world/map size (player can move around a larger map; camera follows)
+    const MAP_W = 10000;
+    const MAP_H = 10000;
+
+    // camera (top-left world coords of the viewport)
+    let cameraX = 0, cameraY = 0;
+
+    const player = { x: MAP_W/2, y: MAP_H/2, r: 18, speed: 300, aim: 0 };
+
+    const sword = {
+        length: 70,
+        thickness: 8,
+        swinging: false,
+        timer: 0,
+        duration: 0.18,
+        startOffset: -0.7,
+        endOffset: 0.7,
+        currentAngle: 0,
+        currentLen: 70
+    };
+
+    const axe = {
+        length: 56,
+        thickness: 10,
+        swinging: false,
+        timer: 0,
+        duration: 0.20,
+        startOffset: -0.9,
+        endOffset: 0.9,
+        currentAngle: 0,
+        currentLen: 56
+    };
+
+    let squares = [];
+    let spawnTimer = 0;
+    const spawnInterval = 1.0;
+    let score = 0;
+
+    // trees & wood
+    window.trees = [];
+    let wood = 0;
+    let gold = 0;
+
+    const keys = {};
+
+    // shop state
+    let axePurchased = false;
+    const AXE_PRICE = 10; // updated price
+    const SENTRY_PRICE = 40; // updated price
+    window.sentries = [];
+    let sentryCount = 0;
+
+    // Upgrade state
+    const MAX_UPGRADE_LEVEL = 5;
+    const SPEED_UPGRADE_BASE = 50;
+    const DAMAGE_UPGRADE_BASE = 75;
+    let speedLevel = 0;
+    let damageLevel = 0;
+    let swordDamage = 10; // base sword damage
+    let arrowDamage = 5;  // base arrow damage
+
+
+    // day/night timing
+    let timeElapsed = 0;       // seconds since start
+    let isNight = false;       // start in day
+    let nightCount = 0;
+
+    // tree respawn config
+    const MAX_TREES = 5000;
+    let treeRespawnTimer = 0;
+    const TREE_RESPAWN_INTERVAL = 6.0; // seconds
+
+    // input
+    window.addEventListener('keydown', e => {
+        if (!e.key) return;
+        keys[e.key.toLowerCase()] = true;
+        if (e.key === ' ') startSwing();
+        if (e.key === 'Escape' && typeof window.close === 'function') window.close();
+        if (e.key.toLowerCase() === 'e') shootArrow();
+        if (e.key.toLowerCase() === 'r') startAxeSwing();
+    });
+    window.addEventListener('keyup', e => { if (e.key) keys[e.key.toLowerCase()] = false; });
+
+    let mouseX = W/2, mouseY = H/2;
+    canvas.addEventListener('mousemove', e => {
+        const r = canvas.getBoundingClientRect();
+        mouseX = e.clientX - r.left;
+        mouseY = e.clientY - r.top;
+    });
+    canvas.addEventListener('mousedown', e => {
+        // if the player has an unplaced wall in inventory, place it at the cursor on left-click
+        if (e.button === 0 && typeof window.walls !== 'undefined'){
+            // compute world coords
+            const r = canvas.getBoundingClientRect();
+            const vx = e.clientX - r.left;
+            const vy = e.clientY - r.top;
+            const worldX = cameraX + vx;
+            const worldY = cameraY + vy;
+            // place if inventory available
+            if (typeof wallInventory !== 'undefined' && wallInventory > 0){
+                // place a horizontal wall centered at cursor
+                const w = 96, h = 12;
+                window.walls.push({ x: worldX - w/2, y: worldY - h/2, w: w, h: h });
+                wallInventory -= 1;
+                if (typeof updateWallUI === 'function') updateWallUI();
+                return; // consumed the click for placement
+            }
+        }
+        if (e.button === 0) startSwing();
+    });
+
+    // utilities
+    function rand(a,b){ return a + Math.random()*(b-a); }
+    function clamp(min, max, v){ return Math.max(min, Math.min(max, v)); }
+
+    // spawning enemies (spawn at world edges)
+    function spawnSquare(){
+        const size = 28;
+        const side = Math.floor(Math.random()*4)+1;
+        let x,y;
+        if (side === 1){ x = rand(20, MAP_W-20); y = -size; }
+        else if (side === 2){ x = rand(20, MAP_W-20); y = MAP_H + size; }
+        else if (side === 3){ x = -size; y = rand(20, MAP_H-20); }
+        else { x = MAP_W + size; y = rand(20, MAP_H-20); }
+        const speed = rand(40,120);
+        const angle = Math.atan2(player.y - y, player.x - x);
+        // give each enemy HP so arrows/sword reduce health instead of instantly killing
+        squares.push({ x, y, size, vx: Math.cos(angle)*speed, vy: Math.sin(angle)*speed, hp: 100 });
+    }
+
+    // spawn a boss (larger, tougher, can destroy walls)
+    function spawnBoss(){
+        const size = 64;
+        const side = Math.floor(Math.random()*4)+1;
+        let x,y;
+        if (side === 1){ x = rand(20, MAP_W-20); y = -size; }
+        else if (side === 2){ x = rand(20, MAP_W-20); y = MAP_H + size; }
+        else if (side === 3){ x = -size; y = rand(20, MAP_H-20); }
+        else { x = MAP_W + size; y = rand(20, MAP_H-20); }
+        const speed = rand(30,80); // a bit slower
+        const angle = Math.atan2(player.y - y, player.x - x);
+        squares.push({ x, y, size, vx: Math.cos(angle)*speed, vy: Math.sin(angle)*speed, hp: 500, boss: true });
+    }
+
+    // trees
+    function makeTree(x,y){
+        const w = 28, h = 40;
+        return { x: x - w/2, y: y - h, w, h };
+    }
+    // place some trees at start, avoiding player center and overlaps
+    function initTrees(count){
+        let attempts = 0;
+        while (window.trees.length < count && attempts < count * 20){
+            attempts++;
+            const tx = rand(40, MAP_W-40);
+            const ty = rand(80, MAP_H-40);
+            if (Math.hypot(tx - player.x, ty - player.y) < 120) continue;
+            let coll = false;
+            for (const t of window.trees){
+                if (Math.abs(tx - (t.x + t.w/2)) < 40 && Math.abs(ty - (t.y + t.h/2)) < 60) { coll = true; break; }
+            }
+            if (!coll) window.trees.push(makeTree(tx,ty));
+        }
+    }
+    // try to place a single tree (used for respawn)
+    function placeOneTree(){
+        let attempts = 0;
+        while (attempts < 30){
+            attempts++;
+            const tx = rand(40, MAP_W-40);
+            const ty = rand(80, MAP_H-40);
+            if (Math.hypot(tx - player.x, ty - player.y) < 80) continue;
+            let coll = false;
+            for (const t of window.trees){
+                if (Math.abs(tx - (t.x + t.w/2)) < 40 && Math.abs(ty - (t.y + t.h/2)) < 60) { coll = true; break; }
+            }
+            if (!coll){ window.trees.push(makeTree(tx,ty)); return true; }
+        }
+        return false;
+    }
+
+    // sword
+    function startSwing(){
+        if (!sword.swinging){
+            sword.swinging = true;
+            sword.timer = 0;
+            sword.currentAngle = player.aim + sword.startOffset;
+            sword.currentLen = sword.length;
+        }
+    }
+
+    // axe - only allowed if purchased
+    function startAxeSwing(){
+        if (!axePurchased) return; // must buy axe first
+        if (!axe.swinging){
+            axe.swinging = true;
+            axe.timer = 0;
+            axe.currentAngle = player.aim + axe.startOffset;
+            axe.currentLen = axe.length;
+        }
+    }
+
+    function segmentHitsAABB(x1,y1,x2,y2, rx,ry, rw, rh, thickness){
+        const steps = 12;
+        for (let i=0;i<=steps;i++){
+            const t = i/steps;
+            const px = x1 + (x2-x1)*t;
+            const py = y1 + (y2-y1)*t;
+            if (px >= rx - thickness && px <= rx + rw + thickness && py >= ry - thickness && py <= ry + rh + thickness) return true;
+        }
+        return false;
+    }
+
+    function aabbIntersect(ax, ay, aw, ah, bx, by, bw, bh){
+        return !(ax + aw <= bx || ax >= bx + bw || ay + ah <= by || ay >= by + bh);
+    }
+
+    // arrows
+    window.arrows = [];
+    function makeArrow(x,y,angle, speed=600, len=18){
+        return { x, y, angle, speed, len };
+    }
+    window.shootArrow = function(){
+        const p = player;
+        const sx = p.x + Math.cos(p.aim) * (p.r + 6);
+        const sy = p.y + Math.sin(p.aim) * (p.r + 6);
+        window.arrows.push(makeArrow(sx, sy, p.aim));
+    };
+
+    // shop functions
+    function updateShopUI(){
+        if (axePurchased){
+            buyAxeBtn.disabled = true;
+            buyAxeBtn.textContent = 'Owned';
+            axeOwnedEl.style.display = 'inline';
+        } else {
+            buyAxeBtn.disabled = (gold < AXE_PRICE);
+            buyAxeBtn.textContent = `Buy ${AXE_PRICE}G`;
+            axeOwnedEl.style.display = 'none';
+        }
+        buySentryBtn.disabled = (gold < SENTRY_PRICE);
+        buySentryBtn.textContent = `Buy ${SENTRY_PRICE}G`;
+        sentryOwnedEl.textContent = String(sentryCount);
+
+        // upgrades UI
+        if (typeof speedCostEl !== 'undefined' && speedCostEl) {
+            const speedCost = SPEED_UPGRADE_BASE * (speedLevel + 1);
+            speedCostEl.textContent = String(speedCost);
+            speedLevelEl.textContent = `Lv ${speedLevel}`;
+            buySpeedBtn.disabled = (gold < speedCost) || (speedLevel >= MAX_UPGRADE_LEVEL);
+            buySpeedBtn.textContent = speedLevel >= MAX_UPGRADE_LEVEL ? 'Max' : `Buy ${speedCost}G`;
+        }
+        if (typeof damageCostEl !== 'undefined' && damageCostEl) {
+            const damageCost = DAMAGE_UPGRADE_BASE * (damageLevel + 1);
+            damageCostEl.textContent = String(damageCost);
+            damageLevelEl.textContent = `Lv ${damageLevel}`;
+            buyDamageBtn.disabled = (gold < damageCost) || (damageLevel >= MAX_UPGRADE_LEVEL);
+            buyDamageBtn.textContent = damageLevel >= MAX_UPGRADE_LEVEL ? 'Max' : `Buy ${damageCost}G`;
+        }
+    }
+    function buyAxe(){
+        if (axePurchased) return;
+        if (gold >= AXE_PRICE){
+            gold -= AXE_PRICE;
+            if (goldEl) goldEl.textContent = gold;
+            axePurchased = true;
+            updateShopUI();
+        }
+    }
+    buyAxeBtn.addEventListener('click', buyAxe);
+
+    function buySentry(){
+        if (gold < SENTRY_PRICE) return;
+        gold -= SENTRY_PRICE;
+        if (goldEl) goldEl.textContent = gold;
+        // spawn a sentry at player's position offset slightly forward
+        const sx = player.x + Math.cos(player.aim) * (player.r + 22);
+        const sy = player.y + Math.sin(player.aim) * (player.r + 22);
+        window.sentries.push({ x: sx, y: sy, shootTimer: 0 });
+        sentryCount++;
+        updateShopUI();
+    }
+    buySentryBtn.addEventListener('click', buySentry);
+
+    // upgrades handlers
+    function buySpeed(){
+        const cost = SPEED_UPGRADE_BASE * (speedLevel + 1);
+        if (gold < cost || speedLevel >= MAX_UPGRADE_LEVEL) return;
+        gold -= cost; if (goldEl) goldEl.textContent = gold;
+        speedLevel++;
+        // increase player speed
+        player.speed += 40; // each level +40 speed
+        updateShopUI();
+    }
+    function buyDamage(){
+        const cost = DAMAGE_UPGRADE_BASE * (damageLevel + 1);
+        if (gold < cost || damageLevel >= MAX_UPGRADE_LEVEL) return;
+        gold -= cost; if (goldEl) goldEl.textContent = gold;
+        damageLevel++;
+        // increase damage values
+        swordDamage += 5; // sword +5 damage per level
+        arrowDamage += 2; // arrow +2 damage per level
+        updateShopUI();
+    }
+    buySpeedBtn.addEventListener('click', buySpeed);
+    buyDamageBtn.addEventListener('click', buyDamage);
+
+    // update / draw
+    function update(dt){
+        // update global time and day/night toggle every minute
+        timeElapsed += dt;
+        const minuteIndex = Math.floor(timeElapsed / 60);
+        const nowIsNight = (minuteIndex % 2) === 1; // minute 0 = day, minute 1 = night, etc.
+        if (nowIsNight !== isNight){
+            isNight = nowIsNight;
+            if (isNight){
+                nightCount++;
+                // every 5th night spawn a boss that can destroy walls
+                if (nightCount % 5 === 0){
+                    spawnBoss();
+                }
+            } else {
+                // entering day: clear enemies and arrows
+                squares = [];
+                window.arrows = [];
+            }
+            // update UI immediately
+            phaseEl.textContent = isNight ? 'Night' : 'Day';
+            nightsEl.textContent = nightCount;
+        }
+        // update time display (seconds into current minute)
+        const secondsIntoMinute = Math.floor(timeElapsed % 60);
+        timeEl.textContent = secondsIntoMinute;
+
+        // movement
+        let dx = 0, dy = 0;
+        if (keys['w'] || keys['arrowup']) dy -= 1;
+        if (keys['s'] || keys['arrowdown']) dy += 1;
+        if (keys['a'] || keys['arrowleft']) dx -= 1;
+        if (keys['d'] || keys['arrowright']) dx += 1;
+        if (dx !== 0 || dy !== 0){
+            const len = Math.hypot(dx,dy);
+            dx /= len; dy /= len;
+            player.x = clamp(player.r, MAP_W - player.r, player.x + dx * player.speed * dt);
+            player.y = clamp(player.r, MAP_H - player.r, player.y + dy * player.speed * dt);
+        }
+
+        // camera follows player but clamps to world bounds
+        cameraX = clamp(0, MAP_W - W, player.x - W/2);
+        cameraY = clamp(0, MAP_H - H, player.y - H/2);
+
+        // aim: convert mouse coords (viewport) to world coordinates for aiming
+        const worldMouseX = cameraX + mouseX;
+        const worldMouseY = cameraY + mouseY;
+        player.aim = Math.atan2(worldMouseY - player.y, worldMouseX - player.x);
+
+        // spawn (only at night)
+        spawnTimer += dt;
+        if (spawnTimer >= spawnInterval){
+            spawnTimer -= spawnInterval;
+            if (isNight) spawnSquare();
+        }
+
+        // update squares (move and collide with walls)
+        for (let i = squares.length-1; i >= 0; i--){
+            const s = squares[i];
+            // attempt X axis movement and resolve against walls
+            const nextX = s.x + s.vx * dt;
+            let collidedX = false;
+            const walls = window.walls || [];
+            for (let wi = walls.length - 1; wi >= 0; wi--){
+                const w = walls[wi];
+                if (aabbIntersect(nextX, s.y, s.size, s.size, w.x, w.y, w.w, w.h)){
+                    if (s.boss){
+                        // boss destroys the wall it collides with
+                        walls.splice(wi, 1);
+                        continue;
+                    }
+                    collidedX = true;
+                    break;
+                }
+            }
+            if (!collidedX) s.x = nextX; else s.vx = 0;
+
+            // attempt Y axis movement and resolve against walls
+            const nextY = s.y + s.vy * dt;
+            let collidedY = false;
+            for (let wi = walls.length - 1; wi >= 0; wi--){
+                const w = walls[wi];
+                if (aabbIntersect(s.x, nextY, s.size, s.size, w.x, w.y, w.w, w.h)){
+                    if (s.boss){
+                        // boss destroys the wall it collides with
+                        walls.splice(wi, 1);
+                        continue;
+                    }
+                    collidedY = true;
+                    break;
+                }
+            }
+            if (!collidedY) s.y = nextY; else s.vy = 0;
+
+            // remove if far outside world bounds
+            if (s.x < -200 || s.x > MAP_W+200 || s.y < -200 || s.y > MAP_H+200) squares.splice(i,1);
+        }
+
+        // sentries: shooting logic (shoot an arrow every 1 second at nearest blue square)
+        for (let i = 0; i < window.sentries.length; i++){
+            const sent = window.sentries[i];
+            sent.shootTimer += dt;
+            if (sent.shootTimer >= 1.0){
+                sent.shootTimer -= 1.0;
+                if (squares.length > 0){
+                    // find nearest square
+                    let bestIdx = 0;
+                    let bestDist = Infinity;
+                    for (let j = 0; j < squares.length; j++){
+                        const s = squares[j];
+                        const d = Math.hypot(s.x + s.size/2 - sent.x, s.y + s.size/2 - sent.y);
+                        if (d < bestDist){ bestDist = d; bestIdx = j; }
+                    }
+                    const target = squares[bestIdx];
+                    const tx = target.x + target.size/2;
+                    const ty = target.y + target.size/2;
+                    const ang = Math.atan2(ty - sent.y, tx - sent.x);
+                    // spawn an arrow from the sentry aimed at the target
+                    const ax = sent.x + Math.cos(ang) * 10;
+                    const ay = sent.y + Math.sin(ang) * 10;
+                    window.arrows.push(makeArrow(ax, ay, ang, 520, 20));
+                }
+            }
+        }
+
+        // sword collisions (hits enemies)
+        if (sword.swinging){
+            sword.timer += dt;
+            const t = sword.timer / sword.duration;
+            if (t >= 1){
+                sword.swinging = false;
+                sword.timer = 0;
+            } else {
+                const angleOffset = sword.startOffset + (sword.endOffset - sword.startOffset) * (0.5 - 0.5*Math.cos(Math.PI * t));
+                sword.currentAngle = player.aim + angleOffset;
+                sword.currentLen = sword.length * (0.9 + 0.2 * Math.sin(Math.PI * t));
+                const sx = player.x, sy = player.y;
+                const ex = sx + Math.cos(sword.currentAngle) * sword.currentLen;
+                const ey = sy + Math.sin(sword.currentAngle) * sword.currentLen;
+                for (let i = squares.length-1; i >= 0; i--){
+                    const s = squares[i];
+                    if (segmentHitsAABB(sx, sy, ex, ey, s.x, s.y, s.size, s.size, sword.thickness)){
+                        // sword does dynamic damage
+                        s.hp = (s.hp || 0) - swordDamage;
+                        if (s.hp <= 0){
+                            squares.splice(i,1);
+                            score++;
+                            if (scoreEl) scoreEl.textContent = score;
+                            // give gold for killing squares
+                            gold++;
+                            if (goldEl) goldEl.textContent = gold;
+                            updateShopUI();
+                        }
+                    }
+                }
+            }
+        }
+
+        // axe collisions (only hits trees -> gives wood; does NOT affect enemies)
+        if (axe.swinging){
+            axe.timer += dt;
+            const t = axe.timer / axe.duration;
+            if (t >= 1){
+                axe.swinging = false;
+                axe.timer = 0;
+            } else {
+                const angleOffset = axe.startOffset + (axe.endOffset - axe.startOffset) * (0.5 - 0.5*Math.cos(Math.PI * t));
+                axe.currentAngle = player.aim + angleOffset;
+                axe.currentLen = axe.length * (0.95 + 0.1 * Math.sin(Math.PI * t));
+                const sx = player.x, sy = player.y;
+                const ex = sx + Math.cos(axe.currentAngle) * axe.currentLen;
+                const ey = sy + Math.sin(axe.currentAngle) * axe.currentLen;
+                for (let i = window.trees.length-1; i >= 0; i--){
+                    const tr = window.trees[i];
+                    if (segmentHitsAABB(sx, sy, ex, ey, tr.x, tr.y, tr.w, tr.h, axe.thickness)){
+                        // cut tree: give 1 wood and remove the tree
+                        wood += 1;
+                        if (woodEl) woodEl.textContent = wood;
+                        window.trees.splice(i,1);
+                        // do not affect enemies
+                    }
+                }
+            }
+        }
+
+        // update arrows
+        for (let i = window.arrows.length - 1; i >= 0; i--){
+            const a = window.arrows[i];
+            a.x += Math.cos(a.angle) * a.speed * dt;
+            a.y += Math.sin(a.angle) * a.speed * dt;
+
+            // tip collision with squares
+            const tipX = a.x + Math.cos(a.angle) * a.len;
+            const tipY = a.y + Math.sin(a.angle) * a.len;
+            let hit = false;
+            for (let j = squares.length - 1; j >= 0; j--){
+                const s = squares[j];
+                if (tipX >= s.x && tipX <= s.x + s.size && tipY >= s.y && tipY <= s.y + s.size){
+                    // arrows do dynamic damage
+                    s.hp = (s.hp || 0) - arrowDamage;
+                    if (s.hp <= 0){
+                        squares.splice(j,1);
+                        score++;
+                        if (scoreEl) scoreEl.textContent = score;
+                        // give gold for killing squares with arrows
+                        gold++;
+                        if (goldEl) goldEl.textContent = gold;
+                        updateShopUI();
+                    }
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) { window.arrows.splice(i,1); continue; }
+
+            // remove offscreen (world bounds)
+            if (a.x < -50 || a.x > MAP_W + 50 || a.y < -50 || a.y > MAP_H + 50) window.arrows.splice(i,1);
+        }
+
+        // tree respawn: try to keep up to MAX_TREES with an interval
+        treeRespawnTimer += dt;
+        if (treeRespawnTimer >= TREE_RESPAWN_INTERVAL){
+            treeRespawnTimer -= TREE_RESPAWN_INTERVAL;
+            if (window.trees.length < MAX_TREES){
+                placeOneTree();
+            }
+        }
+    }
+
+    function draw(){
+        ctx.clearRect(0,0,W,H);
+        // fill viewport background
+        ctx.fillStyle = '#222';
+        ctx.fillRect(0,0,W,H);
+
+        // draw world using camera offset
+        ctx.save();
+        ctx.translate(-cameraX, -cameraY);
+
+        // (background grid removed — single-color background)
+
+        // draw trees
+        for (const t of window.trees){
+            // trunk
+            ctx.fillStyle = '#5c3a21';
+            ctx.fillRect(t.x + t.w*0.35, t.y + t.h*0.5, t.w*0.3, t.h*0.5);
+            // leaves (simple circle)
+            ctx.fillStyle = '#1f8a2f';
+            ctx.beginPath();
+            ctx.ellipse(t.x + t.w/2, t.y + t.h*0.35, t.w*0.9, t.h*0.6, 0, 0, Math.PI*2);
+            ctx.fill();
+        }
+
+        // draw walls using sprite (straight line) if available
+        if (window.walls && window.walls.length > 0){
+            for (const w of window.walls){
+                // always draw a visible brown base line so the wall is easy to see
+                ctx.fillStyle = '#8B5A2B'; // brown
+                ctx.fillRect(w.x, w.y, w.w, w.h);
+                // subtle border so they read as obstacles
+                ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
+                // if sprite exists, draw it on top (optional decorative overlay)
+                if (wallImg && wallImg.complete && (wallImg.naturalWidth || wallImg.width)){
+                    ctx.globalAlpha = 1.0;
+                    ctx.drawImage(wallImg, w.x, w.y, w.w, w.h);
+                }
+            }
+        }
+
+        // draw wall preview where the cursor is if player has walls in inventory
+        // compute world mouse position
+        const previewWorldX = cameraX + mouseX;
+        const previewWorldY = cameraY + mouseY;
+        if (typeof wallInventory !== 'undefined' && wallInventory > 0){
+            const pw = 96, ph = 12;
+            // show brown translucent preview base so it's always visible
+            ctx.fillStyle = 'rgba(139,90,43,0.6)'; // semi-transparent brown
+            ctx.fillRect(previewWorldX - pw/2, previewWorldY - ph/2, pw, ph);
+            if (wallImg && wallImg.complete && (wallImg.naturalWidth || wallImg.width)){
+                ctx.globalAlpha = 0.9;
+                ctx.drawImage(wallImg, previewWorldX - pw/2, previewWorldY - ph/2, pw, ph);
+                ctx.globalAlpha = 1.0;
+            }
+        }
+
+        // squares (enemies)
+        for (const s of squares){
+            if (s.boss){
+                ctx.fillStyle = 'rgb(200,40,40)';
+                ctx.fillRect(s.x, s.y, s.size, s.size);
+                // boss outline
+                ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(s.x + 0.5, s.y + 0.5, s.size - 1, s.size - 1);
+                // draw hp bar
+                const barW = s.size;
+                const hpFrac = Math.max(0, Math.min(1, (s.hp || 0) / 500));
+                ctx.fillStyle = 'black';
+                ctx.fillRect(s.x, s.y - 6, barW, 4);
+                ctx.fillStyle = 'lime';
+                ctx.fillRect(s.x, s.y - 6, barW * hpFrac, 4);
+            } else {
+                ctx.fillStyle = 'rgb(51,102,255)';
+                ctx.fillRect(s.x, s.y, s.size, s.size);
+            }
+        }
+
+        // sentries (draw turrets)
+        for (const sent of window.sentries){
+            // base
+            ctx.fillStyle = '#888';
+            ctx.beginPath();
+            ctx.arc(sent.x, sent.y, 10, 0, Math.PI*2);
+            ctx.fill();
+            // barrel: point toward nearest square if present
+            let angle = 0;
+            if (squares.length > 0){
+                let bestDist = Infinity;
+                let best = null;
+                for (const s of squares){
+                    const cx = s.x + s.size/2;
+                    const cy = s.y + s.size/2;
+                    const d = Math.hypot(cx - sent.x, cy - sent.y);
+                    if (d < bestDist){ bestDist = d; best = {cx, cy}; }
+                }
+                if (best){ angle = Math.atan2(best.cy - sent.y, best.cx - sent.x); }
+            } else {
+                angle = 0;
+            }
+            ctx.strokeStyle = '#444';
+            ctx.lineWidth = 4;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(sent.x, sent.y);
+            ctx.lineTo(sent.x + Math.cos(angle) * 16, sent.y + Math.sin(angle) * 16);
+            ctx.stroke();
+        }
+
+        // sword (world coords) - draw sprite when available, fallback to stroke
+        if (sword.swinging){
+            const swordImgReady = swordImg && swordImg.complete && (swordImg.naturalWidth || swordImg.width);
+            if (!swordImgReady && !swordImg.complete && !_swordImgWarned){
+                console.warn('sword.png not yet loaded or missing; using stroke fallback');
+                _swordImgWarned = true;
+            }
+            if (swordImgReady){
+                // draw the sword sprite rotated to the current angle
+                ctx.save();
+                ctx.globalCompositeOperation = 'source-over';
+                ctx.translate(player.x, player.y);
+                ctx.rotate(sword.currentAngle);
+                // scale sprite so its height roughly matches current sword length
+                const imgH = (swordImg.naturalHeight || swordImg.height) || sword.length;
+                const imgW = (swordImg.naturalWidth || swordImg.width) || (sword.length * 0.2);
+                const scale = sword.currentLen / imgH;
+                const w = imgW * scale;
+                const h = imgH * scale;
+                // draw with bottom-center of the image near the player's center
+                ctx.drawImage(swordImg, -w/2, -h + player.r/2, w, h);
+                ctx.restore();
+            } else {
+                ctx.strokeStyle = 'rgb(255,204,51)';
+                ctx.lineWidth = sword.thickness;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(player.x, player.y);
+                ctx.lineTo(player.x + Math.cos(sword.currentAngle)*sword.currentLen, player.y + Math.sin(sword.currentAngle) * sword.currentLen);
+                ctx.stroke();
+            }
+        }
+
+        // axe (visual)
+        if (axe.swinging){
+            ctx.strokeStyle = '#b5651d';
+            ctx.lineWidth = axe.thickness;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(player.x, player.y);
+            ctx.lineTo(player.x + Math.cos(axe.currentAngle)*axe.currentLen, player.y + Math.sin(axe.currentAngle) * axe.currentLen);
+            ctx.stroke();
+            // small head
+            const hx = player.x + Math.cos(axe.currentAngle)*(axe.currentLen - 6);
+            const hy = player.y + Math.sin(axe.currentAngle)*(axe.currentLen - 6);
+            ctx.fillStyle = '#444';
+            ctx.beginPath();
+            ctx.arc(hx, hy, 6, 0, Math.PI*2);
+            ctx.fill();
+        }
+
+        // player
+        ctx.fillStyle = 'red';
+        ctx.beginPath();
+        ctx.arc(player.x, player.y, player.r, 0, Math.PI*2);
+        ctx.fill();
+
+        // arrows
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        for (const a of window.arrows){
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(a.x + Math.cos(a.angle) * a.len, a.y + Math.sin(a.angle) * a.len);
+            ctx.stroke();
+        }
+
+        ctx.restore();
+    }
+
+    // initialize UI
+    phaseEl.textContent = isNight ? 'Night' : 'Day';
+    nightsEl.textContent = nightCount;
+    timeEl.textContent = 0;
+    woodEl.textContent = wood;
+    goldEl.textContent = gold;
+    updateShopUI();
+
+    // initialize trees
+    initTrees(MAX_TREES);
+
+    // game loop
+    let last = performance.now();
+    function loop(now){
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        update(dt);
+        draw();
+        requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+})();
+</script>
+
+</body>
+</html>
